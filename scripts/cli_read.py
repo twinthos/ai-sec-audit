@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 ALLOWED_COMMANDS = {
-    "whoami": {"fields": ["id", "email", "name", "system_slug"]},
+    "whoami": {"fields": ["id", "system_slug"]},
     "system-check": {"fields": ["system_slug", "system_name", "role"]},
     "security-check": {"fields": ["check_id", "status", "name", "scope"]},
     "agent-ls": {"fields": ["agent_id", "name", "status", "created_at"]},
@@ -79,7 +79,7 @@ def run_command(command: str, args: list[str]) -> dict:
     except subprocess.TimeoutExpired:
         return {"error": "CLI command timed out", "command": command}
     except Exception as e:
-        return {"error": str(e), "command": command}
+        return {"error_code": "cli_execution_failed", "command": command}
 
     if result.returncode != 0:
         # CLI diagnostics may contain credentials or personal information.
@@ -93,26 +93,44 @@ def run_command(command: str, args: list[str]) -> dict:
     return data
 
 
-def filter_fields(data: dict, fields: list[str]) -> dict:
+# Unknown response keys and free-form list entries must not escape the boundary.
+WRAPPER_FIELDS = {"data", "results", "items", "records", "agents", "tools",
+                  "models", "integrations", "checks", "logs", "config"}
+SENSITIVE_TEXT = re.compile(
+    r"(?i)(?:-----BEGIN [A-Z ]*PRIVATE KEY-----|"
+    r"\b(?:gh[pousr]_|github_pat_|sk-(?:proj-|ant-)?|xox[baprs]-)[A-Za-z0-9_-]{20,}|"
+    r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|"
+    r"\b[0-9]{8,12}:[A-Za-z0-9_-]{35}\b|"
+    r"https?://[^/\s]+:[^@\s]+@|"
+    r"hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/|"
+    r"\b(?:authorization|password|secret|api[_ -]?key|access[_ -]?token)\s*[:=]\s*\S+)"
+)
+
+
+def filter_fields(data, fields, depth=0):
+    if depth > 12:
+        return {}
     if isinstance(data, list):
-        return [filter_fields(item, fields) for item in data]
+        return [filter_fields(item, fields, depth + 1)
+                for item in data if isinstance(item, (dict, list))]
     if not isinstance(data, dict):
-        return data
+        return {}
 
     filtered = {}
     for key, value in data.items():
+        if key not in fields and key not in WRAPPER_FIELDS:
+            continue
         if any(deny in key.lower() for deny in DENY_FIELDS):
             continue
-        if key in fields:
-            if isinstance(value, (dict, list)):
-                # Never return nested objects wholesale: these may contain secrets.
-                filtered[key] = filter_fields(value, fields)
-            elif value is None or isinstance(value, (str, int, float, bool)):
-                filtered[key] = value
-        elif isinstance(value, (dict, list)):
-            nested = filter_fields(value, fields)
+        if isinstance(value, (dict, list)):
+            nested = filter_fields(value, fields, depth + 1)
             if nested:
                 filtered[key] = nested
+        elif key in fields and (value is None or isinstance(value, (int, float, bool))):
+            filtered[key] = value
+        elif key in fields and isinstance(value, str):
+            if len(value) <= 512 and not SENSITIVE_TEXT.search(value):
+                filtered[key] = value
     return filtered
 
 
