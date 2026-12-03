@@ -52,5 +52,24 @@ class CliBoundaryTests(unittest.TestCase):
             self.assertEqual(kwargs["timeout"], 30)
 
 
+    def test_unstructured_output_and_unknown_wrappers_never_pass(self):
+        fields = ["agent_id", "name", "tools"]
+        data = {"data": [{"agent_id": "agent42", "tools": ["private payload"],
+                          "unknown wrapper": {"name": "private payload"}},
+                         "private payload"], "unknown": {"name": "private payload"}}
+        result = reader.filter_fields(data, fields)
+        self.assertEqual(result, {"data": [{"agent_id": "agent42"}]})
+        self.assertEqual(reader.filter_fields("private payload", fields), {})
+        self.assertEqual(reader.filter_fields(["private payload"], fields), [])
+
+    def test_known_secret_patterns_and_identity_fields_are_filtered(self):
+        secret = "ghp_" + "A" * 36
+        self.assertEqual(reader.filter_fields({"name": secret}, ["name"]), {})
+        fields = reader.ALLOWED_COMMANDS["whoami"]["fields"]
+        self.assertEqual(reader.filter_fields({"id": "user42", "name": "Example",
+                                               "email": "private@example.invalid"}, fields),
+                         {"id": "user42"})
+
+
 if __name__ == "__main__":
     unittest.main()
